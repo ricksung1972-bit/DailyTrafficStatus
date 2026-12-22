@@ -5,7 +5,6 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.Service
-import android.app.usage.NetworkStats
 import android.app.usage.NetworkStatsManager
 import android.content.Context
 import android.content.Intent
@@ -110,14 +109,12 @@ class TrafficOverlayService : Service() {
         }
     }
 
+    // 只统计手机移动数据，不统计 Wi-Fi
     private fun updateLabel() {
 
         val mobile = todayBytes(ConnectivityManager.TYPE_MOBILE)
-        val wifi = todayBytes(ConnectivityManager.TYPE_WIFI)
 
-        val total = mobile + wifi
-
-        val text = "今日 ${formatBytes(total)}"
+        val text = "今日 ${formatBytes(mobile)}"
 
         label?.text = text
 
@@ -127,6 +124,7 @@ class TrafficOverlayService : Service() {
         nm.notify(1001, buildNotification(text))
     }
 
+    // 获取今日移动网络上传 + 下载流量
     private fun todayBytes(networkType: Int): Long {
 
         return try {
@@ -185,7 +183,7 @@ class TrafficOverlayService : Service() {
     }
 
     private fun buildNotification(
-        content: String = "正在统计今日网络流量"
+        content: String = "正在统计今日移动数据流量"
     ): Notification {
 
         return Notification.Builder(this, channelId)
