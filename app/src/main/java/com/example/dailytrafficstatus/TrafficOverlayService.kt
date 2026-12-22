@@ -16,6 +16,7 @@ import android.os.IBinder
 import android.os.Looper
 import android.provider.Settings
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.TextView
 import java.text.DecimalFormat
@@ -29,10 +30,11 @@ class TrafficOverlayService : Service() {
 
     private val channelId = "daily_traffic_status"
 
+    // 每10秒刷新一次
     private val refreshTask = object : Runnable {
         override fun run() {
             updateLabel()
-            handler.postDelayed(this, 60_000L)
+            handler.postDelayed(this, 10_000L)
         }
     }
 
@@ -69,6 +71,17 @@ class TrafficOverlayService : Service() {
 
         windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = getStatusBarHeight() + 2
+        }
+
         label = TextView(this).apply {
             text = "今日 --"
             textSize = 12f
@@ -76,30 +89,69 @@ class TrafficOverlayService : Service() {
             setBackgroundColor(0xCC263238.toInt())
             setPadding(10, 4, 10, 4)
             elevation = 8f
-        }
 
-        val resourceId = resources.getIdentifier(
-            "status_bar_height",
-            "dimen",
-            "android"
-        )
+            // 手指拖动悬浮窗
+            setOnTouchListener { view, event ->
 
-        val statusBarHeight =
-            if (resourceId > 0)
-                resources.getDimensionPixelSize(resourceId)
-            else
-                24
+                when (event.action) {
 
-        val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
-            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
-                WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
-            PixelFormat.TRANSLUCENT
-        ).apply {
-            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
-            y = statusBarHeight + 2
+                    MotionEvent.ACTION_DOWN -> {
+                        view.setTag(
+                            R.id.drag_start_x,
+                            event.rawX
+                        )
+                        view.setTag(
+                            R.id.drag_start_y,
+                            event.rawY
+                        )
+                        view.setTag(
+                            R.id.drag_window_x,
+                            params.x
+                        )
+                        view.setTag(
+                            R.id.drag_window_y,
+                            params.y
+                        )
+                        true
+                    }
+
+                    MotionEvent.ACTION_MOVE -> {
+
+                        val startX =
+                            view.getTag(R.id.drag_start_x) as Float
+
+                        val startY =
+                            view.getTag(R.id.drag_start_y) as Float
+
+                        val windowX =
+                            view.getTag(R.id.drag_window_x) as Int
+
+                        val windowY =
+                            view.getTag(R.id.drag_window_y) as Int
+
+                        params.x =
+                            windowX + (event.rawX - startX).toInt()
+
+                        params.y =
+                            windowY + (event.rawY - startY).toInt()
+
+                        try {
+                            windowManager?.updateViewLayout(
+                                view,
+                                params
+                            )
+                        } catch (_: Exception) {
+                        }
+
+                        true
+                    }
+
+                    MotionEvent.ACTION_UP,
+                    MotionEvent.ACTION_CANCEL -> true
+
+                    else -> false
+                }
+            }
         }
 
         try {
@@ -109,7 +161,22 @@ class TrafficOverlayService : Service() {
         }
     }
 
-    // 只统计手机移动数据，不统计 Wi-Fi
+    private fun getStatusBarHeight(): Int {
+
+        val resourceId = resources.getIdentifier(
+            "status_bar_height",
+            "dimen",
+            "android"
+        )
+
+        return if (resourceId > 0) {
+            resources.getDimensionPixelSize(resourceId)
+        } else {
+            24
+        }
+    }
+
+    // 只统计手机移动数据
     private fun updateLabel() {
 
         val mobile = todayBytes(ConnectivityManager.TYPE_MOBILE)
@@ -124,7 +191,7 @@ class TrafficOverlayService : Service() {
         nm.notify(1001, buildNotification(text))
     }
 
-    // 获取今日移动网络上传 + 下载流量
+    // 今日移动网络上传 + 下载流量
     private fun todayBytes(networkType: Int): Long {
 
         return try {
