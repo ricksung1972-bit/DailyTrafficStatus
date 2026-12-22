@@ -1,0 +1,125 @@
+package com.example.dailytrafficstatus
+
+import android.app.AppOpsManager
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.Service
+import android.app.usage.NetworkStatsManager
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.net.NetworkCapabilities
+import android.net.NetworkTemplate
+import android.os.Build
+import android.os.Handler
+import android.os.IBinder
+import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
+import android.view.WindowManager
+import android.widget.TextView
+import java.text.DecimalFormat
+import java.util.Calendar
+
+class TrafficOverlayService : Service() {
+    private val handler = Handler(Looper.getMainLooper())
+    private var windowManager: WindowManager? = null
+    private var label: TextView? = null
+    private val channelId = "daily_traffic_status"
+    private val refreshTask = object : Runnable {
+        override fun run() {
+            updateLabel()
+            handler.postDelayed(this, 60_000L)
+        }
+    }
+
+    override fun onCreate() {
+        super.onCreate()
+        createNotificationChannel()
+        startForeground(1001, buildNotification())
+        if (Settings.canDrawOverlays(this)) attachOverlay()
+        handler.post(refreshTask)
+    }
+
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        if (label == null && Settings.canDrawOverlays(this)) attachOverlay()
+        updateLabel()
+        return START_STICKY
+    }
+
+    private fun attachOverlay() {
+        if (label != null) return
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        label = TextView(this).apply {
+            text = "今日 --"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(0xCC263238.toInt())
+            setPadding(10, 4, 10, 4)
+            elevation = 8f
+        }
+        val resourceId = resources.getIdentifier("status_bar_height", "dimen", "android")
+        val statusBarHeight = if (resourceId > 0) resources.getDimensionPixelSize(resourceId) else 24
+        val params = WindowManager.LayoutParams(
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.WRAP_CONTENT,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE,
+            PixelFormat.TRANSLUCENT
+        ).apply {
+            gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
+            y = statusBarHeight + 2
+        }
+        try { windowManager?.addView(label, params) } catch (_: Exception) { label = null }
+    }
+
+    private fun updateLabel() {
+        val total = todayBytes(NetworkTemplate.buildTemplateMobileAll()) + todayBytes(NetworkTemplate.buildTemplateWifiWildcard())
+        val text = "今日 ${formatBytes(total)}"
+        label?.text = text
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(1001, buildNotification(text))
+    }
+
+    private fun todayBytes(template: NetworkTemplate): Long {
+        return try {
+            val manager = getSystemService(Context.NETWORK_STATS_SERVICE) as NetworkStatsManager
+            val start = Calendar.getInstance().apply {
+                set(Calendar.HOUR_OF_DAY, 0); set(Calendar.MINUTE, 0); set(Calendar.SECOND, 0); set(Calendar.MILLISECOND, 0)
+            }.timeInMillis
+            val bucket = manager.querySummaryForDevice(template, start, System.currentTimeMillis())
+            bucket?.let { it.rxBytes + it.txBytes } ?: 0L
+        } catch (_: Exception) { 0L }
+    }
+
+    private fun formatBytes(bytes: Long): String {
+        val mb = bytes / 1024.0 / 1024.0
+        return if (mb >= 1024.0) DecimalFormat("0.00").format(mb / 1024.0) + "GB"
+        else DecimalFormat("0.0").format(mb) + "MB"
+    }
+
+    private fun createNotificationChannel() {
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        nm.createNotificationChannel(NotificationChannel(channelId, "今日流量显示", NotificationManager.IMPORTANCE_LOW))
+    }
+
+    private fun buildNotification(content: String = "正在统计今日网络流量"): Notification {
+        return Notification.Builder(this, channelId)
+            .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
+            .setContentTitle("Daily Traffic Status")
+            .setContentText(content)
+            .setOngoing(true)
+            .build()
+    }
+
+    override fun onDestroy() {
+        handler.removeCallbacks(refreshTask)
+        try { label?.let { windowManager?.removeView(it) } } catch (_: Exception) { }
+        label = null
+        super.onDestroy()
+    }
+
+    override fun onBind(intent: Intent?): IBinder? = null
+}
