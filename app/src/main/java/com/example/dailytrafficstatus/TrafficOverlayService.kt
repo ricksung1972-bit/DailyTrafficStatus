@@ -25,12 +25,16 @@ import java.util.Calendar
 class TrafficOverlayService : Service() {
 
     private val handler = Handler(Looper.getMainLooper())
+
     private var windowManager: WindowManager? = null
     private var label: TextView? = null
+
+    // 拖动坐标
     private var touchStartX = 0f
     private var touchStartY = 0f
     private var windowStartX = 0
     private var windowStartY = 0
+
     private val channelId = "daily_traffic_status"
 
     // 每10秒刷新一次
@@ -61,18 +65,21 @@ class TrafficOverlayService : Service() {
     ): Int {
 
         if (label == null && Settings.canDrawOverlays(this)) {
-            ()
+            attachOverlay()
         }
 
         updateLabel()
+
         return START_STICKY
     }
 
+    // 创建悬浮窗
     private fun attachOverlay() {
 
         if (label != null) return
 
-        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
+        windowManager =
+            getSystemService(WINDOW_SERVICE) as WindowManager
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -86,55 +93,55 @@ class TrafficOverlayService : Service() {
         }
 
         label = TextView(this).apply {
-            
-label = TextView(this).apply {
-    text = "今日 --"
-    textSize = 12f
-    setTextColor(Color.WHITE)
-    setBackgroundColor(0xCC263238.toInt())
-    setPadding(10, 4, 10, 4)
-    elevation = 8f
 
-    // 手指拖动悬浮窗
-    setOnTouchListener { view, event ->
+            text = "今日 --"
+            textSize = 12f
+            setTextColor(Color.WHITE)
+            setBackgroundColor(0xCC263238.toInt())
+            setPadding(10, 4, 10, 4)
+            elevation = 8f
 
-        when (event.action) {
+            // 手指拖动悬浮窗
+            setOnTouchListener { view, event ->
 
-            MotionEvent.ACTION_DOWN -> {
-                touchStartX = event.rawX
-                touchStartY = event.rawY
-                windowStartX = params.x
-                windowStartY = params.y
-                true
-            }
+                when (event.action) {
 
-            MotionEvent.ACTION_MOVE -> {
+                    MotionEvent.ACTION_DOWN -> {
 
-                params.x = windowStartX +
-                    (event.rawX - touchStartX).toInt()
+                        touchStartX = event.rawX
+                        touchStartY = event.rawY
 
-                params.y = windowStartY +
-                    (event.rawY - touchStartY).toInt()
+                        windowStartX = params.x
+                        windowStartY = params.y
 
-                try {
-                    windowManager?.updateViewLayout(
-                        view,
-                        params
-                    )
-                } catch (_: Exception) {
+                        true
+                    }
+
+                    MotionEvent.ACTION_MOVE -> {
+
+                        params.x = windowStartX +
+                            (event.rawX - touchStartX).toInt()
+
+                        params.y = windowStartY +
+                            (event.rawY - touchStartY).toInt()
+
+                        try {
+                            windowManager?.updateViewLayout(
+                                view,
+                                params
+                            )
+                        } catch (_: Exception) {
+                        }
+
+                        true
+                    }
+
+                    MotionEvent.ACTION_UP,
+                    MotionEvent.ACTION_CANCEL -> true
+
+                    else -> false
                 }
-
-                true
             }
-
-            MotionEvent.ACTION_UP,
-            MotionEvent.ACTION_CANCEL -> true
-
-            else -> false
-        }
-    }
-}
-
         }
 
         try {
@@ -144,6 +151,7 @@ label = TextView(this).apply {
         }
     }
 
+    // 获取状态栏高度
     private fun getStatusBarHeight(): Int {
 
         val resourceId = resources.getIdentifier(
@@ -162,7 +170,9 @@ label = TextView(this).apply {
     // 只统计手机移动数据
     private fun updateLabel() {
 
-        val mobile = todayBytes(ConnectivityManager.TYPE_MOBILE)
+        val mobile = todayBytes(
+            ConnectivityManager.TYPE_MOBILE
+        )
 
         val text = "今日 ${formatBytes(mobile)}"
 
@@ -206,6 +216,7 @@ label = TextView(this).apply {
         }
     }
 
+    // 格式化流量
     private fun formatBytes(bytes: Long): String {
 
         val mb = bytes / 1024.0 / 1024.0
@@ -217,6 +228,7 @@ label = TextView(this).apply {
         }
     }
 
+    // 创建通知渠道
     private fun createNotificationChannel() {
 
         val nm = getSystemService(
@@ -232,6 +244,7 @@ label = TextView(this).apply {
         )
     }
 
+    // 前台服务通知
     private fun buildNotification(
         content: String = "正在统计今日移动数据流量"
     ): Notification {
