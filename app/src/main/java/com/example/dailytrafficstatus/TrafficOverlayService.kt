@@ -27,7 +27,10 @@ class TrafficOverlayService : Service() {
     private val handler = Handler(Looper.getMainLooper())
     private var windowManager: WindowManager? = null
     private var label: TextView? = null
-
+    private var touchStartX = 0f
+    private var touchStartY = 0f
+    private var windowStartX = 0
+    private var windowStartY = 0
     private val channelId = "daily_traffic_status"
 
     // 每10秒刷新一次
@@ -58,7 +61,7 @@ class TrafficOverlayService : Service() {
     ): Int {
 
         if (label == null && Settings.canDrawOverlays(this)) {
-            attachOverlay()
+            ()
         }
 
         updateLabel()
@@ -83,75 +86,55 @@ class TrafficOverlayService : Service() {
         }
 
         label = TextView(this).apply {
-            text = "今日 --"
-            textSize = 12f
-            setTextColor(Color.WHITE)
-            setBackgroundColor(0xCC263238.toInt())
-            setPadding(10, 4, 10, 4)
-            elevation = 8f
+            
+label = TextView(this).apply {
+    text = "今日 --"
+    textSize = 12f
+    setTextColor(Color.WHITE)
+    setBackgroundColor(0xCC263238.toInt())
+    setPadding(10, 4, 10, 4)
+    elevation = 8f
 
-            // 手指拖动悬浮窗
-            setOnTouchListener { view, event ->
+    // 手指拖动悬浮窗
+    setOnTouchListener { view, event ->
 
-                when (event.action) {
+        when (event.action) {
 
-                    MotionEvent.ACTION_DOWN -> {
-                        view.setTag(
-                            R.id.drag_start_x,
-                            event.rawX
-                        )
-                        view.setTag(
-                            R.id.drag_start_y,
-                            event.rawY
-                        )
-                        view.setTag(
-                            R.id.drag_window_x,
-                            params.x
-                        )
-                        view.setTag(
-                            R.id.drag_window_y,
-                            params.y
-                        )
-                        true
-                    }
-
-                    MotionEvent.ACTION_MOVE -> {
-
-                        val startX =
-                            view.getTag(R.id.drag_start_x) as Float
-
-                        val startY =
-                            view.getTag(R.id.drag_start_y) as Float
-
-                        val windowX =
-                            view.getTag(R.id.drag_window_x) as Int
-
-                        val windowY =
-                            view.getTag(R.id.drag_window_y) as Int
-
-                        params.x =
-                            windowX + (event.rawX - startX).toInt()
-
-                        params.y =
-                            windowY + (event.rawY - startY).toInt()
-
-                        try {
-                            windowManager?.updateViewLayout(
-                                view,
-                                params
-                            )
-                        } catch (_: Exception) {
-                        }
-
-                        true
-                    }
-
-                    MotionEvent.ACTION_UP,
-                    MotionEvent.ACTION_CANCEL -> true
-
-                    else -> false
-                }
+            MotionEvent.ACTION_DOWN -> {
+                touchStartX = event.rawX
+                touchStartY = event.rawY
+                windowStartX = params.x
+                windowStartY = params.y
+                true
             }
+
+            MotionEvent.ACTION_MOVE -> {
+
+                params.x = windowStartX +
+                    (event.rawX - touchStartX).toInt()
+
+                params.y = windowStartY +
+                    (event.rawY - touchStartY).toInt()
+
+                try {
+                    windowManager?.updateViewLayout(
+                        view,
+                        params
+                    )
+                } catch (_: Exception) {
+                }
+
+                true
+            }
+
+            MotionEvent.ACTION_UP,
+            MotionEvent.ACTION_CANCEL -> true
+
+            else -> false
+        }
+    }
+}
+
         }
 
         try {
