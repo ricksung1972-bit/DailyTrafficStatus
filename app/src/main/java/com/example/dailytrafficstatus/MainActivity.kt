@@ -5,6 +5,8 @@ import android.app.Activity
 import android.app.AppOpsManager
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.app.usage.NetworkStatsManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +18,11 @@ import android.widget.EditText
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import java.util.Calendar
+import java.text.DecimalFormat
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : Activity() {
 
@@ -48,7 +55,7 @@ class MainActivity : Activity() {
         })
 
         root.addView(TextView(this).apply {
-            text = "输入中国移动 APP 查询到的当前剩余流量（MB）："
+            text = "输入运营商 APP 查询到的当前剩余流量（MB）："
             textSize = 15f
         })
 
@@ -60,19 +67,14 @@ class MainActivity : Activity() {
             setSingleLine(true)
         }
 
-        root.addView(amountInput, LinearLayout.LayoutParams(
-            ViewGroup.LayoutParams.MATCH_PARENT,
-            ViewGroup.LayoutParams.WRAP_CONTENT
-        ))
+        root.addView(amountInput)
 
         root.addView(makeButton("保存套餐剩余流量") {
             saveTrafficAmount()
         })
 
         root.addView(TextView(this).apply {
-            text = "低流量保护：剩余流量 ≤ 50 MB 时触发提醒。\n" +
-                    "如果系统不允许 APP 自动关闭移动数据，" +
-                    "会通知你手动关闭。"
+            text = "低流量保护：剩余流量 ≤ 50 MB 时发出提醒。"
             textSize = 14f
             setPadding(0, 18, 0, 18)
         })
@@ -88,11 +90,12 @@ class MainActivity : Activity() {
         })
 
         root.addView(makeButton("2. 授予悬浮窗权限") {
-            val intent = Intent(
-                Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                Uri.parse("package:$packageName")
+            startActivity(
+                Intent(
+                    Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                    Uri.parse("package:$packageName")
+                )
             )
-            startActivity(intent)
         })
 
         root.addView(makeButton("启动顶部流量显示") {
@@ -120,15 +123,11 @@ class MainActivity : Activity() {
         refreshStatus()
     }
 
-    private fun makeButton(
-        label: String,
-        action: () -> Unit
-    ): Button {
+    private fun makeButton(label: String, action: () -> Unit): Button {
         return Button(this).apply {
             text = label
             isAllCaps = false
             setOnClickListener { action() }
-
             layoutParams = LinearLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT,
                 ViewGroup.LayoutParams.WRAP_CONTENT
@@ -138,32 +137,73 @@ class MainActivity : Activity() {
         }
     }
 
-    private fun saveTrafficAmount() {
+    private fun todayStart(): Long {
+        return Calendar.getInstance().apply {
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }.timeInMillis
+    }
 
-        val input = amountInput.text.toString().trim()
-        val mb = input.toDoubleOrNull()
+    private fun dateKey(time: Long): String {
+        return SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(time))
+    }
+
+    private fun queryTodayMobileBytes(): Long? {
+        return try {
+            val manager = getSystemService(
+                Context.NETWORK_STATS_SERVICE
+            ) as NetworkStatsManager
+
+            val bucket = manager.querySummaryForDevice(
+                ConnectivityManager.TYPE_MOBILE,
+                null,
+                todayStart(),
+                System.currentTimeMillis()
+            )
+
+            bucket.rxBytes + bucket.txBytes
+        } catch (_: Exception) {
+            null
+        }
+    }
+
+    private fun saveTrafficAmount() {
+        val mb = amountInput.text.toString().trim().toDoubleOrNull()
 
         if (mb == null || mb <= 0 || mb > 100000000.0) {
+            Toast.makeText(this, "请输入有效的 MB 数值", Toast.LENGTH_LONG).show()
+            return
+        }
+
+        val currentTodayBytes = queryTodayMobileBytes()
+
+        if (currentTodayBytes == null) {
             Toast.makeText(
                 this,
-                "请输入有效的剩余流量 MB 数值",
+                "无法读取移动数据统计，请检查使用情况访问权限",
                 Toast.LENGTH_LONG
             ).show()
             return
         }
 
-        val bytes = (mb * 1024.0 * 1024.0).toLong()
         val now = System.currentTimeMillis()
+        val initialBytes = (mb * 1024.0 * 1024.0).toLong()
 
         prefs.edit()
-            .putLong("baseline_time", now)
-            .putLong("initial_bytes", bytes)
+            .putLong("initial_bytes", initialBytes)
+            .putLong("remaining_bytes", initialBytes)
+            .putLong("last_today_bytes", currentTodayBytes)
+            .putLong("last_sample_time", now)
+            .putString("last_date_key", dateKey(now))
+            .putBoolean("baseline_set", true)
             .putBoolean("protection_triggered", false)
             .apply()
 
         Toast.makeText(
             this,
-            "已保存剩余流量：$mb MB",
+            "已保存剩余流量：${DecimalFormat("0.0").format(mb)} MB",
             Toast.LENGTH_LONG
         ).show()
 
@@ -185,23 +225,13 @@ class MainActivity : Activity() {
     }
 
     private fun startOverlay() {
-
         if (!Settings.canDrawOverlays(this)) {
-            Toast.makeText(
-                this,
-                "请先授予悬浮窗权限",
-                Toast.LENGTH_LONG
-            ).show()
+            Toast.makeText(this, "请先授予悬浮窗权限", Toast.LENGTH_LONG).show()
             return
         }
 
         if (!hasUsageAccess()) {
-            Toast.makeText(
-                this,
-                "请先授予使用情况访问权限",
-                Toast.LENGTH_LONG
-            ).show()
-
+            Toast.makeText(this, "请先授予使用情况访问权限", Toast.LENGTH_LONG).show()
             startActivity(Intent(Settings.ACTION_USAGE_ACCESS_SETTINGS))
             return
         }
@@ -214,22 +244,16 @@ class MainActivity : Activity() {
             startService(intent)
         }
 
-        Toast.makeText(
-            this,
-            "顶部流量显示已启动",
-            Toast.LENGTH_SHORT
-        ).show()
+        Toast.makeText(this, "顶部流量显示已启动", Toast.LENGTH_SHORT).show()
     }
 
     private fun refreshStatus() {
-
-        val baseline = prefs.getLong("baseline_time", 0L)
-        val initial = prefs.getLong("initial_bytes", 0L)
+        val configured = prefs.getBoolean("baseline_set", false)
+        val remaining = prefs.getLong("remaining_bytes", 0L)
         val triggered = prefs.getBoolean("protection_triggered", false)
 
-        val packageStatus = if (baseline > 0 && initial > 0) {
-            val mb = initial / 1024.0 / 1024.0
-            "已设置套餐剩余流量：${"%.1f".format(mb)} MB"
+        val packageStatus = if (configured) {
+            "预计套餐剩余：${DecimalFormat("0.0").format(remaining / 1048576.0)} MB"
         } else {
             "尚未设置套餐剩余流量"
         }
@@ -238,13 +262,11 @@ class MainActivity : Activity() {
             "使用情况访问权限：${if (hasUsageAccess()) "已授权" else "未授权"}\n" +
             "悬浮窗权限：${if (Settings.canDrawOverlays(this)) "已授权" else "未授权"}\n" +
             "$packageStatus\n" +
-            "低流量保护状态：${if (triggered) "已触发" else "未触发"}"
+            "低流量保护：${if (triggered) "已触发" else "未触发"}"
     }
 
     override fun onResume() {
         super.onResume()
-        if (::status.isInitialized) {
-            refreshStatus()
-        }
+        if (::status.isInitialized) refreshStatus()
     }
 }
