@@ -22,7 +22,10 @@ import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.TextView
 import java.text.DecimalFormat
+import java.text.SimpleDateFormat
 import java.util.Calendar
+import java.util.Date
+import java.util.Locale
 
 class TrafficOverlayService : Service() {
 
@@ -68,22 +71,18 @@ class TrafficOverlayService : Service() {
         flags: Int,
         startId: Int
     ): Int {
-
         if (label == null && Settings.canDrawOverlays(this)) {
             attachOverlay()
         }
 
         updateLabel()
-
         return START_STICKY
     }
 
     private fun attachOverlay() {
-
         if (label != null) return
 
-        windowManager =
-            getSystemService(WINDOW_SERVICE) as WindowManager
+        windowManager = getSystemService(WINDOW_SERVICE) as WindowManager
 
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -97,7 +96,6 @@ class TrafficOverlayService : Service() {
         }
 
         label = TextView(this).apply {
-
             text = "今日 --"
             textSize = 12f
             setTextColor(Color.WHITE)
@@ -106,9 +104,7 @@ class TrafficOverlayService : Service() {
             elevation = 8f
 
             setOnTouchListener { view, event ->
-
                 when (event.action) {
-
                     MotionEvent.ACTION_DOWN -> {
                         touchStartX = event.rawX
                         touchStartY = event.rawY
@@ -120,7 +116,6 @@ class TrafficOverlayService : Service() {
                     MotionEvent.ACTION_MOVE -> {
                         params.x = windowStartX +
                                 (event.rawX - touchStartX).toInt()
-
                         params.y = windowStartY +
                                 (event.rawY - touchStartY).toInt()
 
@@ -128,7 +123,6 @@ class TrafficOverlayService : Service() {
                             windowManager?.updateViewLayout(view, params)
                         } catch (_: Exception) {
                         }
-
                         true
                     }
 
@@ -148,7 +142,6 @@ class TrafficOverlayService : Service() {
     }
 
     private fun getStatusBarHeight(): Int {
-
         val resourceId = resources.getIdentifier(
             "status_bar_height",
             "dimen",
@@ -162,68 +155,23 @@ class TrafficOverlayService : Service() {
         }
     }
 
-    private fun updateLabel() {
-
-        val now = System.currentTimeMillis()
-
-        val todayStart = Calendar.getInstance().apply {
+    private fun todayStart(): Long {
+        return Calendar.getInstance().apply {
             set(Calendar.HOUR_OF_DAY, 0)
             set(Calendar.MINUTE, 0)
             set(Calendar.SECOND, 0)
             set(Calendar.MILLISECOND, 0)
         }.timeInMillis
-
-        val todayBytes = queryMobileBytes(todayStart, now)
-
-        val baselineTime = prefs.getLong("baseline_time", 0L)
-        val initialBytes = prefs.getLong("initial_bytes", 0L)
-
-        var remainingBytes: Long? = null
-
-        if (baselineTime > 0 && initialBytes > 0) {
-
-            val usedSinceInput = queryMobileBytes(baselineTime, now)
-
-            if (usedSinceInput != null) {
-                remainingBytes = (initialBytes - usedSinceInput)
-                    .coerceAtLeast(0L)
-
-                checkLowTraffic(remainingBytes)
-            }
-        }
-
-        val todayText = if (todayBytes != null) {
-            formatBytes(todayBytes)
-        } else {
-            "--"
-        }
-
-        val remainingText = when {
-            remainingBytes != null -> formatBytes(remainingBytes)
-            baselineTime > 0 -> "暂不可用"
-            else -> "未设置"
-        }
-
-        val displayText = "今日 $todayText | 剩余 $remainingText"
-
-        label?.text = displayText
-
-        val nm = getSystemService(NOTIFICATION_SERVICE)
-                as NotificationManager
-
-        nm.notify(1001, buildNotification(displayText))
     }
 
-    // 查询指定时间段的手机移动数据上传 + 下载
-    private fun queryMobileBytes(
-        start: Long,
-        end: Long
-    ): Long? {
+    private fun dateKey(time: Long): String {
+        return SimpleDateFormat("yyyyMMdd", Locale.US).format(Date(time))
+    }
 
+    private fun queryMobileBytes(start: Long, end: Long): Long? {
         if (end <= start) return 0L
 
         return try {
-
             val manager = getSystemService(
                 Context.NETWORK_STATS_SERVICE
             ) as NetworkStatsManager
@@ -235,27 +183,92 @@ class TrafficOverlayService : Service() {
                 end
             )
 
-            bucket.rxBytes + bucket.txBytes
-
+            (bucket.rxBytes + bucket.txBytes).coerceAtLeast(0L)
         } catch (_: Exception) {
             null
         }
     }
 
-    private fun checkLowTraffic(remainingBytes: Long) {
+    private fun updateLabel() {
+        val now = System.currentTimeMillis()
+        val todayBytes = queryMobileBytes(todayStart(), now)
 
+        val remainingBytes = updateRemainingTraffic(now)
+
+        val todayText = if (todayBytes != null) {
+            formatBytes(todayBytes)
+        } else {
+            "--"
+        }
+
+        val remainingText = when (remainingBytes) {
+            null -> "未设置"
+            else -> formatBytes(remainingBytes)
+        }
+
+        val displayText = "今日 $todayText | 剩余 $remainingText"
+
+        label?.text = displayText
+
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
+        nm.notify(1001, buildNotification(displayText))
+    }
+
+    // 通过两次采样之间的流量增量扣减套餐剩余流量
+    private fun updateRemainingTraffic(now: Long): Long? {
+
+        if (!prefs.getBoolean("baseline_set", false)) {
+            return null
+        }
+
+        val lastTodayBytes = prefs.getLong("last_today_bytes", -1L)
+        val lastSampleTime = prefs.getLong("last_sample_time", 0L)
+        val lastDateKey = prefs.getString("last_date_key", "") ?: ""
+
+        if (lastTodayBytes < 0L || lastSampleTime <= 0L) {
+            return null
+        }
+
+        val currentTodayBytes = queryMobileBytes(todayStart(), now)
+            ?: return prefs.getLong("remaining_bytes", 0L)
+
+        val currentDateKey = dateKey(now)
+
+        val delta = if (currentDateKey == lastDateKey) {
+            // 同一天：当前今日累计减去上次今日累计
+            (currentTodayBytes - lastTodayBytes).coerceAtLeast(0L)
+        } else {
+            // 跨越午夜：补算上次采样到午夜的流量，再加上今天的流量
+            val midnight = todayStart()
+            val beforeMidnight = queryMobileBytes(lastSampleTime, midnight)
+                ?: return prefs.getLong("remaining_bytes", 0L)
+
+            beforeMidnight + currentTodayBytes
+        }
+
+        val oldRemaining = prefs.getLong("remaining_bytes", 0L)
+        val newRemaining = (oldRemaining - delta).coerceAtLeast(0L)
+
+        // 保存新采样点和剩余流量，手机重启后继续计算
+        prefs.edit()
+            .putLong("remaining_bytes", newRemaining)
+            .putLong("last_today_bytes", currentTodayBytes)
+            .putLong("last_sample_time", now)
+            .putString("last_date_key", currentDateKey)
+            .apply()
+
+        checkLowTraffic(newRemaining)
+
+        return newRemaining
+    }
+
+    private fun checkLowTraffic(remainingBytes: Long) {
         val thresholdBytes = 50L * 1024L * 1024L
 
         if (remainingBytes > thresholdBytes) return
 
-        val alreadyTriggered = prefs.getBoolean(
-            "protection_triggered",
-            false
-        )
+        if (prefs.getBoolean("protection_triggered", false)) return
 
-        if (alreadyTriggered) return
-
-        // 先保存触发状态，避免重复提醒
         prefs.edit()
             .putBoolean("protection_triggered", true)
             .apply()
@@ -264,9 +277,7 @@ class TrafficOverlayService : Service() {
     }
 
     private fun showLowTrafficNotification(remainingBytes: Long) {
-
-        val nm = getSystemService(NOTIFICATION_SERVICE)
-                as NotificationManager
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
 
         val settingsIntent = if (Build.VERSION.SDK_INT >= 29) {
             Intent(Settings.Panel.ACTION_INTERNET_CONNECTIVITY)
@@ -278,8 +289,7 @@ class TrafficOverlayService : Service() {
             this,
             2001,
             settingsIntent,
-            PendingIntent.FLAG_UPDATE_CURRENT or
-                    PendingIntent.FLAG_IMMUTABLE
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
         )
 
         val notification = Notification.Builder(this, alertChannelId)
@@ -291,8 +301,8 @@ class TrafficOverlayService : Service() {
             .setStyle(
                 Notification.BigTextStyle().bigText(
                     "套餐预计剩余 ${formatBytes(remainingBytes)}，" +
-                    "已经达到 50 MB 保护阈值。Android 系统可能不允许普通 APP " +
-                    "直接关闭移动数据，请点击下方按钮进入互联网设置。"
+                    "已经达到 50 MB 保护阈值。Android 普通 APP " +
+                    "可能无法直接关闭移动数据，请点击按钮进入互联网设置。"
                 )
             )
             .setPriority(Notification.PRIORITY_MAX)
@@ -308,7 +318,6 @@ class TrafficOverlayService : Service() {
     }
 
     private fun formatBytes(bytes: Long): String {
-
         val mb = bytes / 1024.0 / 1024.0
 
         return if (mb >= 1024.0) {
@@ -319,10 +328,7 @@ class TrafficOverlayService : Service() {
     }
 
     private fun createNotificationChannels() {
-
-        val nm = getSystemService(
-            NOTIFICATION_SERVICE
-        ) as NotificationManager
+        val nm = getSystemService(NOTIFICATION_SERVICE) as NotificationManager
 
         nm.createNotificationChannel(
             NotificationChannel(
@@ -344,7 +350,6 @@ class TrafficOverlayService : Service() {
     private fun buildNotification(
         content: String = "正在统计今日移动数据流量"
     ): Notification {
-
         return Notification.Builder(this, channelId)
             .setSmallIcon(android.R.drawable.stat_notify_sync_noanim)
             .setContentTitle("Daily Traffic Status")
@@ -354,7 +359,6 @@ class TrafficOverlayService : Service() {
     }
 
     override fun onDestroy() {
-
         handler.removeCallbacks(refreshTask)
 
         try {
@@ -365,7 +369,6 @@ class TrafficOverlayService : Service() {
         }
 
         label = null
-
         super.onDestroy()
     }
 
